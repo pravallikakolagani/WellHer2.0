@@ -1,3 +1,4 @@
+import dns from "node:dns";
 import mongoose from "mongoose";
 
 /**
@@ -66,6 +67,16 @@ export async function connectToDatabase(): Promise<typeof mongoose> {
   }
 
   if (!cached.promise) {
+    if (uri.startsWith("mongodb+srv://")) {
+      const currentDns = dns.getServers();
+      if (
+        currentDns.length === 0 ||
+        currentDns.every((ip) => ip === "127.0.0.1" || ip === "::1")
+      ) {
+        dns.setServers(["8.8.8.8", "1.1.1.1"]);
+      }
+    }
+
     cached.promise = mongoose
       .connect(uri, {
         bufferCommands: false,
