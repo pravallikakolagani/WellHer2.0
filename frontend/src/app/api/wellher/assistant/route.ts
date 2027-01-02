@@ -13,16 +13,28 @@ import User from "@/models/User";
 const requestSchema = z.object({
   messages: z
     .array(
-      z.object({
-        role: z.enum(["user", "assistant"]),
-        content: z.string().trim().min(1).max(1200),
-      })
+      z.discriminatedUnion("role", [
+        z.object({
+          role: z.literal("user"),
+          content: z.string().trim().min(1).max(1200),
+        }),
+        z.object({
+          role: z.literal("assistant"),
+          content: z.string().trim().min(1).max(4000),
+        }),
+      ])
     )
     .min(1)
     .max(12)
     .refine((messages) => messages.at(-1)?.role === "user", {
       message: "The last message must be from the user.",
-    }),
+    })
+    .refine(
+      (messages) =>
+        messages.reduce((total, message) => total + message.content.length, 0) <=
+        12_000,
+      { message: "This conversation is too long. Please start a new chat." }
+    ),
 });
 
 const SYSTEM_PROMPT = `You are the WellHer Assistant, a concise, kind guide to the WellHer women's health and wellness platform.
@@ -64,8 +76,13 @@ export async function POST(request: Request) {
     const rawBody = await request.json().catch(() => null);
     const parsed = requestSchema.safeParse(rawBody);
     if (!parsed.success) {
+      const hasLengthIssue = parsed.error.issues.some(
+        (issue) => issue.code === "too_big" && issue.path.at(-1) === "content"
+      );
       return jsonError(
-        parsed.error.issues[0]?.message ?? "Please send a valid message.",
+        hasLengthIssue
+          ? "That message is too long. Please shorten it and try again."
+          : "I couldn't process that message. Please try again.",
         400
       );
     }

@@ -31,6 +31,39 @@ function isAssistantResponse(value: unknown): value is AssistantResponse {
   return typeof (response.data as Record<string, unknown>).reply === "string";
 }
 
+function getFriendlyError(status: number, serverMessage?: string): string {
+  if (status === 400) {
+    return "I couldn't send that message. Please try shortening it.";
+  }
+  if (status === 401) {
+    return "Your session has expired. Please sign in again.";
+  }
+  if (status === 403) {
+    return serverMessage || "Enable AI Assistant Consent to use the assistant.";
+  }
+  if (status === 429) {
+    return serverMessage || "Please wait a moment before sending another message.";
+  }
+  return "The assistant is temporarily unavailable. Please try again shortly.";
+}
+
+function getRecentConversation(messages: ChatMessage[]) {
+  const recentMessages: Pick<ChatMessage, "role" | "content">[] = [];
+  let totalCharacters = 0;
+
+  for (const message of messages.slice(-8).reverse()) {
+    const content =
+      message.role === "assistant"
+        ? message.content.slice(-4000)
+        : message.content;
+    if (totalCharacters + content.length > 10_000) break;
+    recentMessages.unshift({ role: message.role, content });
+    totalCharacters += content.length;
+  }
+
+  return recentMessages;
+}
+
 export function WellHerAssistantWidget() {
   const { data: session, status } = useSession();
   const [isOpen, setIsOpen] = useState(false);
@@ -68,23 +101,18 @@ export function WellHerAssistantWidget() {
       const response = await fetch("/api/wellher/assistant", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          messages: conversation
-            .slice(-8)
-            .map(({ role, content: messageContent }) => ({
-              role,
-              content: messageContent,
-            })),
-        }),
+        body: JSON.stringify({ messages: getRecentConversation(conversation) }),
       });
-      const rawResult: unknown = await response.json();
+      const rawResult: unknown = await response.json().catch(() => null);
       if (!isAssistantResponse(rawResult)) {
-        throw new Error("The assistant returned an unexpected response.");
+        setError(getFriendlyError(response.status));
+        return;
       }
       const reply = rawResult.success ? rawResult.data?.reply : undefined;
       if (!response.ok || !reply) {
         setRequiresConsent(response.status === 403);
-        throw new Error(rawResult.message || "The assistant could not reply.");
+        setError(getFriendlyError(response.status, rawResult.message));
+        return;
       }
 
       setRequiresConsent(false);
@@ -96,11 +124,9 @@ export function WellHerAssistantWidget() {
           content: reply,
         },
       ]);
-    } catch (sendError) {
+    } catch {
       setError(
-        sendError instanceof Error
-          ? sendError.message
-          : "The assistant could not reply. Please try again."
+        "Couldn't connect to the assistant. Check your connection and try again."
       );
     } finally {
       setIsSending(false);
